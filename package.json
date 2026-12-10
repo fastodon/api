@@ -1,0 +1,17 @@
+{
+  "name": "fastodon-api",
+  "private": true,
+  "type": "module",
+  "scripts": {
+    "dev": "wrangler dev",
+    "deploy": "wrangler deploy",
+    "test": "node --test",
+    "typecheck": "tsc",
+    "types": "wrangler types"
+  },
+  "devDependencies": {
+    "@types/node": "^26.6.11",
+    "typescript": "^7.0.2",
+    "wrangler": "^4.172.1"
+  }
+}
