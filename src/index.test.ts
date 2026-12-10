@@ -2,16 +2,24 @@ import assert from "node:assert/strict"
 import { beforeEach, test } from "node:test"
 import worker from "./index.ts"
 
-// Stand-ins for the Workers cache and for GitHub.
-const cache = new Map<string, Response>()
+// Stand-ins for the Workers cache, which drops entries after their max-age on this clock, and for GitHub.
+let now = 0
+const cache = new Map<string, { response: Response; expires: number }>()
 Object.assign(globalThis, {
   caches: {
     default: {
-      match: async (request: Request) => cache.get(request.url)?.clone(),
-      put: async (request: Request, response: Response) => void cache.set(request.url, response),
+      match: async (request: Request) => {
+        const entry = cache.get(request.url)
+        return entry && entry.expires > now ? entry.response.clone() : undefined
+      },
+      put: async (request: Request, response: Response) => {
+        const maxAge = Number(/max-age=(\d+)/.exec(response.headers.get("Cache-Control") ?? "")?.[1] ?? 0)
+        cache.set(request.url, { response, expires: now + maxAge })
+      },
     },
   },
 })
+const minutes = (n: number) => n * 60
 
 let githubCalls = 0
 let github: () => Response
@@ -52,6 +60,7 @@ const release = (tag: string, extra: object = {}) => ({
 })
 
 beforeEach(() => {
+  now = 0
   cache.clear()
   githubCalls = 0
   github = () =>
@@ -109,6 +118,36 @@ test("/releases/latest answers 404 before the first release, and 502 when GitHub
   const down = await get("/releases/latest")
   assert.equal(down.status, 502)
   assert.equal(down.headers.get("Access-Control-Allow-Origin"), "*")
+})
+
+test("when GitHub fails, answers with the last good copy and waits a minute before asking again", async () => {
+  await get("/releases/latest")
+  now += minutes(11)
+  github = () => new Response("rate limited", { status: 403 })
+
+  const stale = await get("/releases/latest")
+  assert.equal(stale.status, 200)
+  assert.equal((stale.body as { version: string }).version, "5.0.1")
+  assert.equal((await check("?version=5.0.0")).status, 200)
+  assert.equal(githubCalls, 2)
+
+  now += minutes(2)
+  await get("/releases/latest")
+  assert.equal(githubCalls, 3)
+})
+
+test("the last good copy lasts a day", async () => {
+  await get("/releases/latest")
+  now += minutes(24 * 60 + 1)
+  github = () => new Response("rate limited", { status: 403 })
+  assert.equal((await get("/releases/latest")).status, 502)
+})
+
+test("a failed request to GitHub counts as GitHub being down", async () => {
+  github = () => {
+    throw new TypeError("fetch failed")
+  }
+  assert.equal((await get("/releases/latest")).status, 502)
 })
 
 test("rejects a missing version, and reports GitHub being down", async () => {

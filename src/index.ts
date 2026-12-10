@@ -7,10 +7,15 @@ interface Env {
 }
 
 const RELEASES = "https://api.github.com/repos/fastodon/fastodon/releases?per_page=100"
-/** Bump when the cached list changes shape, so a new deploy never reads an older one's copy. */
+/** Bump `shape` when the cached list changes shape, so a new deploy never reads an older one's copy. */
 const CACHE_KEY = `${RELEASES}&shape=2`
+const FALLBACK_KEY = `${CACHE_KEY}&fallback`
 /** How long one answer from GitHub is reused. Every Fastodon server checks every 30 minutes. */
 const CACHE_SECONDS = 600
+/** How long the last good answer is kept, to fall back on when GitHub fails. */
+const FALLBACK_SECONDS = 86_400
+/** After GitHub fails, how long to answer from the fallback before asking GitHub again. */
+const RETRY_SECONDS = 60
 /** fastodon.org asks for /releases/latest from visitors' browsers, so any site may read it. */
 const CORS = { "Access-Control-Allow-Origin": "*" }
 
@@ -68,26 +73,51 @@ interface GitHubRelease {
   assets: { name: string; browser_download_url: string }[]
 }
 
-/** fastodon/fastodon's releases, from GitHub or from this data center's cache. */
+/**
+ * fastodon/fastodon's releases, from this data center's cache or from GitHub. When GitHub
+ * fails (usually its limit on calls without a token), the last good answer, up to a day old.
+ * Null only when GitHub fails and this data center has never had a good answer.
+ */
 async function fetchReleases(env: Env, ctx: ExecutionContext): Promise<Release[] | null> {
-  const key = new Request(CACHE_KEY)
-  const cached = await caches.default.match(key)
-  if (cached) return cached.json()
+  const cached = await readCache(CACHE_KEY)
+  if (cached) return cached
 
+  const releases = await fetchFromGitHub(env)
+  if (releases) {
+    ctx.waitUntil(Promise.all([writeCache(CACHE_KEY, releases, CACHE_SECONDS), writeCache(FALLBACK_KEY, releases, FALLBACK_SECONDS)]))
+    return releases
+  }
+
+  const fallback = await readCache(FALLBACK_KEY)
+  // Serve it as the fresh answer for a minute, so every request doesn't ask GitHub again meanwhile.
+  if (fallback) ctx.waitUntil(writeCache(CACHE_KEY, fallback, RETRY_SECONDS))
+  return fallback
+}
+
+async function fetchFromGitHub(env: Env): Promise<Release[] | null> {
   const headers: Record<string, string> = { Accept: "application/vnd.github+json", "User-Agent": "fastodon-api" }
   if (env.GITHUB_TOKEN) headers.Authorization = `Bearer ${env.GITHUB_TOKEN}`
-  const response = await fetch(RELEASES, { headers })
-  if (!response.ok) return null
+  try {
+    const response = await fetch(RELEASES, { headers })
+    if (!response.ok) return null
+    return ((await response.json()) as GitHubRelease[]).map((release) => ({
+      tag: release.tag_name,
+      url: release.html_url,
+      urgent: release.body?.includes(URGENT_MARKER) ?? false,
+      // The release workflow creates the release, then uploads the archives: wait for them.
+      published: !release.draft && !release.prerelease && release.assets.length > 0,
+      assets: release.assets.map((asset) => ({ name: asset.name, url: asset.browser_download_url })),
+    }))
+  } catch {
+    return null
+  }
+}
 
-  const releases = ((await response.json()) as GitHubRelease[]).map((release) => ({
-    tag: release.tag_name,
-    url: release.html_url,
-    urgent: release.body?.includes(URGENT_MARKER) ?? false,
-    // The release workflow creates the release, then uploads the archives: wait for them.
-    published: !release.draft && !release.prerelease && release.assets.length > 0,
-    assets: release.assets.map((asset) => ({ name: asset.name, url: asset.browser_download_url })),
-  }))
-  const copy = Response.json(releases, { headers: { "Cache-Control": `max-age=${CACHE_SECONDS}` } })
-  ctx.waitUntil(caches.default.put(key, copy))
-  return releases
+async function readCache(key: string): Promise<Release[] | null> {
+  const cached = await caches.default.match(new Request(key))
+  return cached ? cached.json() : null
+}
+
+function writeCache(key: string, releases: Release[], seconds: number) {
+  return caches.default.put(new Request(key), Response.json(releases, { headers: { "Cache-Control": `max-age=${seconds}` } }))
 }
