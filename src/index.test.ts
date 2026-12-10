@@ -88,11 +88,17 @@ test("answers with the newer releases, in Mastodon's format", async () => {
   })
 })
 
-test("asks GitHub once, then answers from the cache", async () => {
+test("asks GitHub once a minute, and answers from the cache meanwhile", async () => {
   await check("?version=5.0.0")
   await check("?version=4.3.0+glitch")
-  await get("/releases/latest")
+  now += 59
+  const latest = await get("/releases/latest")
+  assert.equal(latest.headers.get("Cache-Control"), "public, max-age=60")
   assert.equal(githubCalls, 1)
+
+  now += 1
+  await get("/releases/latest")
+  assert.equal(githubCalls, 2)
 })
 
 test("/releases/latest answers with the newest published release and its downloads, to any site", async () => {
@@ -122,7 +128,7 @@ test("/releases/latest answers 404 before the first release, and 502 when GitHub
 
 test("when GitHub fails, answers with the last good copy and waits a minute before asking again", async () => {
   await get("/releases/latest")
-  now += minutes(11)
+  now += minutes(2)
   github = () => new Response("rate limited", { status: 403 })
 
   const stale = await get("/releases/latest")

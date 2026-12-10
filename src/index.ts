@@ -10,12 +10,13 @@ const RELEASES = "https://api.github.com/repos/fastodon/fastodon/releases?per_pa
 /** Bump `shape` when the cached list changes shape, so a new deploy never reads an older one's copy. */
 const CACHE_KEY = `${RELEASES}&shape=2`
 const FALLBACK_KEY = `${CACHE_KEY}&fallback`
-/** How long one answer from GitHub is reused. Every Fastodon server checks every 30 minutes. */
-const CACHE_SECONDS = 600
+/**
+ * How long one answer from GitHub is reused, in each data center and in browsers. With
+ * GITHUB_TOKEN, GitHub allows 5,000 calls an hour: once a minute, 83 busy data centers.
+ */
+const CACHE_SECONDS = 60
 /** How long the last good answer is kept, to fall back on when GitHub fails. */
 const FALLBACK_SECONDS = 86_400
-/** After GitHub fails, how long to answer from the fallback before asking GitHub again. */
-const RETRY_SECONDS = 60
 /** fastodon.org asks for /releases/latest from visitors' browsers, so any site may read it. */
 const CORS = { "Access-Control-Allow-Origin": "*" }
 
@@ -89,8 +90,8 @@ async function fetchReleases(env: Env, ctx: ExecutionContext): Promise<Release[]
   }
 
   const fallback = await readCache(FALLBACK_KEY)
-  // Serve it as the fresh answer for a minute, so every request doesn't ask GitHub again meanwhile.
-  if (fallback) ctx.waitUntil(writeCache(CACHE_KEY, fallback, RETRY_SECONDS))
+  // Reuse it like a fresh answer, so every request doesn't ask GitHub again meanwhile.
+  if (fallback) ctx.waitUntil(writeCache(CACHE_KEY, fallback, CACHE_SECONDS))
   return fallback
 }
 
