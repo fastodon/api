@@ -7,6 +7,7 @@ const release = (tag: string, extra: Partial<Release> = {}): Release => ({
   url: `https://github.com/fastodon/fastodon/releases/tag/${tag}`,
   urgent: false,
   published: true,
+  assets: [],
   ...extra,
 })
 

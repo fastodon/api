@@ -1,3 +1,4 @@
+import { latestRelease } from "./latest.ts"
 import { parseVersion, updateNotices, URGENT_MARKER, type Release } from "./update-check.ts"
 
 interface Env {
@@ -6,30 +7,57 @@ interface Env {
 }
 
 const RELEASES = "https://api.github.com/repos/fastodon/fastodon/releases?per_page=100"
+/** Bump when the cached list changes shape, so a new deploy never reads an older one's copy. */
+const CACHE_KEY = `${RELEASES}&shape=2`
 /** How long one answer from GitHub is reused. Every Fastodon server checks every 30 minutes. */
 const CACHE_SECONDS = 600
+/** fastodon.org asks for /releases/latest from visitors' browsers, so any site may read it. */
+const CORS = { "Access-Control-Allow-Origin": "*" }
+
+type Route = (url: URL, env: Env, ctx: ExecutionContext) => Promise<Response>
+
+const ROUTES: Record<string, Route> = {
+  "/update-check": updateCheck,
+  "/releases/latest": (_url, env, ctx) => latest(env, ctx),
+}
 
 export default {
   async fetch(request, env, ctx): Promise<Response> {
     const url = new URL(request.url)
-    if (url.pathname !== "/update-check") return Response.json({ error: "Not found" }, { status: 404 })
+    const route = Object.hasOwn(ROUTES, url.pathname) ? ROUTES[url.pathname] : undefined
+    if (!route) return Response.json({ error: "Not found" }, { status: 404 })
     if (request.method !== "GET") {
       return Response.json({ error: "Method not allowed" }, { status: 405, headers: { Allow: "GET" } })
     }
-
-    // A raw "+" in a query string reads as a space: 5.0.0+metadata arrives as "5.0.0 metadata".
-    const current = parseVersion((url.searchParams.get("version") ?? "").replaceAll(" ", "+"))
-    if (!current) return Response.json({ error: "Pass the server's version, as in ?version=5.0.0" }, { status: 400 })
-
-    const releases = await fetchReleases(env, ctx)
-    if (!releases) return Response.json({ error: "Could not read the releases from GitHub" }, { status: 502 })
-
-    return Response.json(
-      { updatesAvailable: updateNotices(releases, current) },
-      { headers: { "Cache-Control": `public, max-age=${CACHE_SECONDS}` } },
-    )
+    return route(url, env, ctx)
   },
 } satisfies ExportedHandler<Env>
+
+/** GET /update-check?version=5.0.0: the releases newer than a server's, in Mastodon's format. */
+async function updateCheck(url: URL, env: Env, ctx: ExecutionContext): Promise<Response> {
+  // A raw "+" in a query string reads as a space: 5.0.0+metadata arrives as "5.0.0 metadata".
+  const current = parseVersion((url.searchParams.get("version") ?? "").replaceAll(" ", "+"))
+  if (!current) return Response.json({ error: "Pass the server's version, as in ?version=5.0.0" }, { status: 400 })
+
+  const releases = await fetchReleases(env, ctx)
+  if (!releases) return Response.json({ error: "Could not read the releases from GitHub" }, { status: 502 })
+
+  return Response.json(
+    { updatesAvailable: updateNotices(releases, current) },
+    { headers: { "Cache-Control": `public, max-age=${CACHE_SECONDS}` } },
+  )
+}
+
+/** GET /releases/latest: the newest release and its downloads, or 404 before the first one. */
+async function latest(env: Env, ctx: ExecutionContext): Promise<Response> {
+  const releases = await fetchReleases(env, ctx)
+  if (!releases) return Response.json({ error: "Could not read the releases from GitHub" }, { status: 502, headers: CORS })
+
+  const headers = { ...CORS, "Cache-Control": `public, max-age=${CACHE_SECONDS}` }
+  const release = latestRelease(releases)
+  if (!release) return Response.json({ error: "No release yet" }, { status: 404, headers })
+  return Response.json(release, { headers })
+}
 
 interface GitHubRelease {
   tag_name: string
@@ -37,12 +65,12 @@ interface GitHubRelease {
   body: string | null
   draft: boolean
   prerelease: boolean
-  assets: unknown[]
+  assets: { name: string; browser_download_url: string }[]
 }
 
 /** fastodon/fastodon's releases, from GitHub or from this data center's cache. */
 async function fetchReleases(env: Env, ctx: ExecutionContext): Promise<Release[] | null> {
-  const key = new Request(RELEASES)
+  const key = new Request(CACHE_KEY)
   const cached = await caches.default.match(key)
   if (cached) return cached.json()
 
@@ -57,6 +85,7 @@ async function fetchReleases(env: Env, ctx: ExecutionContext): Promise<Release[]
     urgent: release.body?.includes(URGENT_MARKER) ?? false,
     // The release workflow creates the release, then uploads the archives: wait for them.
     published: !release.draft && !release.prerelease && release.assets.length > 0,
+    assets: release.assets.map((asset) => ({ name: asset.name, url: asset.browser_download_url })),
   }))
   const copy = Response.json(releases, { headers: { "Cache-Control": `max-age=${CACHE_SECONDS}` } })
   ctx.waitUntil(caches.default.put(key, copy))

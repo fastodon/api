@@ -23,12 +23,23 @@ globalThis.fetch = (async () => {
 const pending: Promise<unknown>[] = []
 const ctx = { waitUntil: (promise: Promise<unknown>) => pending.push(promise) } as unknown as ExecutionContext
 
-async function check(query: string) {
-  const request = new Request(`https://api.fastodon.org/update-check${query}`)
+async function get(path: string) {
+  const request = new Request(`https://api.fastodon.org${path}`)
   const response = await worker.fetch(request as Parameters<typeof worker.fetch>[0], {}, ctx)
   await Promise.all(pending)
-  return { status: response.status, body: await response.json() }
+  return { status: response.status, headers: response.headers, body: await response.json() }
 }
+
+async function check(query: string) {
+  const { status, body } = await get(`/update-check${query}`)
+  return { status, body }
+}
+
+/** A release's Linux archive, as the API lists it. */
+const archive = (tag: string) => ({
+  name: `fastodon-${tag}-linux-x86_64.tar.gz`,
+  url: `https://github.com/fastodon/fastodon/releases/download/${tag}/fastodon-${tag}-linux-x86_64.tar.gz`,
+})
 
 const release = (tag: string, extra: object = {}) => ({
   tag_name: tag,
@@ -36,7 +47,7 @@ const release = (tag: string, extra: object = {}) => ({
   body: "",
   draft: false,
   prerelease: false,
-  assets: [{ name: `fastodon-${tag}-linux-x86_64.tar.gz` }],
+  assets: [{ name: archive(tag).name, browser_download_url: archive(tag).url }],
   ...extra,
 })
 
@@ -71,7 +82,33 @@ test("answers with the newer releases, in Mastodon's format", async () => {
 test("asks GitHub once, then answers from the cache", async () => {
   await check("?version=5.0.0")
   await check("?version=4.3.0+glitch")
+  await get("/releases/latest")
   assert.equal(githubCalls, 1)
+})
+
+test("/releases/latest answers with the newest published release and its downloads, to any site", async () => {
+  const { status, headers, body } = await get("/releases/latest")
+  assert.equal(status, 200)
+  assert.equal(headers.get("Access-Control-Allow-Origin"), "*")
+  assert.deepEqual(body, {
+    version: "5.0.1",
+    tag: "v5.0.1",
+    url: "https://github.com/fastodon/fastodon/releases/tag/v5.0.1",
+    assets: [archive("v5.0.1")],
+  })
+})
+
+test("/releases/latest answers 404 before the first release, and 502 when GitHub is down", async () => {
+  github = () => Response.json([release("v5.0.0-rc.1", { prerelease: true })])
+  const none = await get("/releases/latest")
+  assert.equal(none.status, 404)
+  assert.equal(none.headers.get("Access-Control-Allow-Origin"), "*")
+
+  cache.clear()
+  github = () => new Response("rate limited", { status: 403 })
+  const down = await get("/releases/latest")
+  assert.equal(down.status, 502)
+  assert.equal(down.headers.get("Access-Control-Allow-Origin"), "*")
 })
 
 test("rejects a missing version, and reports GitHub being down", async () => {

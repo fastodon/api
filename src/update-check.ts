@@ -4,12 +4,14 @@
  * The response shape is what Mastodon's SoftwareUpdateCheckService reads.
  */
 
-/** The fields of a GitHub release that the check needs. */
+/** The fields of a GitHub release that the API needs. */
 export interface Release {
   tag: string
   url: string
   urgent: boolean
   published: boolean
+  /** The archives and their .sha256 files, as GitHub serves them for download. */
+  assets: { name: string; url: string }[]
 }
 
 export interface UpdateNotice {
