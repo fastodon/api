@@ -1,4 +1,4 @@
-import { latestRelease } from "./latest.ts"
+import { latestRelease, publishedReleases } from "./releases.ts"
 import { parseVersion, updateNotices, URGENT_MARKER, type Release } from "./update-check.ts"
 
 interface Env {
@@ -17,13 +17,14 @@ const FALLBACK_KEY = `${CACHE_KEY}&fallback`
 const CACHE_SECONDS = 60
 /** How long the last good answer is kept, to fall back on when GitHub fails. */
 const FALLBACK_SECONDS = 86_400
-/** fastodon.org asks for /releases/latest from visitors' browsers, so any site may read it. */
+/** fastodon.org asks for /releases/latest from visitors' browsers, so any site may read the releases. */
 const CORS = { "Access-Control-Allow-Origin": "*" }
 
 type Route = (url: URL, env: Env, ctx: ExecutionContext) => Promise<Response>
 
 const ROUTES: Record<string, Route> = {
   "/update-check": updateCheck,
+  "/releases": (_url, env, ctx) => list(env, ctx),
   "/releases/latest": (_url, env, ctx) => latest(env, ctx),
 }
 
@@ -52,6 +53,15 @@ async function updateCheck(url: URL, env: Env, ctx: ExecutionContext): Promise<R
     { updatesAvailable: updateNotices(releases, current) },
     { headers: { "Cache-Control": `public, max-age=${CACHE_SECONDS}` } },
   )
+}
+
+/** GET /releases: every published release and its downloads, newest first. Empty before the first one. */
+async function list(env: Env, ctx: ExecutionContext): Promise<Response> {
+  const releases = await fetchReleases(env, ctx)
+  if (!releases) return Response.json({ error: "Could not read the releases from GitHub" }, { status: 502, headers: CORS })
+
+  const headers = { ...CORS, "Cache-Control": `public, max-age=${CACHE_SECONDS}` }
+  return Response.json(publishedReleases(releases), { headers })
 }
 
 /** GET /releases/latest: the newest release and its downloads, or 404 before the first one. */

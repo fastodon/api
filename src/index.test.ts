@@ -113,6 +113,40 @@ test("/releases/latest answers with the newest published release and its downloa
   })
 })
 
+test("/releases lists every published release and its downloads, newest first, to any site", async () => {
+  const { status, headers, body } = await get("/releases")
+  assert.equal(status, 200)
+  assert.equal(headers.get("Access-Control-Allow-Origin"), "*")
+  assert.equal(headers.get("Cache-Control"), "public, max-age=60")
+  assert.deepEqual(body, [
+    {
+      version: "5.0.1",
+      tag: "v5.0.1",
+      url: "https://github.com/fastodon/fastodon/releases/tag/v5.0.1",
+      assets: [archive("v5.0.1")],
+    },
+    {
+      version: "5.0.0",
+      tag: "v5.0.0",
+      url: "https://github.com/fastodon/fastodon/releases/tag/v5.0.0",
+      assets: [archive("v5.0.0")],
+    },
+  ])
+})
+
+test("/releases is empty before the first release, and answers 502 when GitHub is down", async () => {
+  github = () => Response.json([release("v5.0.0-rc.1", { prerelease: true })])
+  const none = await get("/releases")
+  assert.equal(none.status, 200)
+  assert.deepEqual(none.body, [])
+
+  cache.clear()
+  github = () => new Response("rate limited", { status: 403 })
+  const down = await get("/releases")
+  assert.equal(down.status, 502)
+  assert.equal(down.headers.get("Access-Control-Allow-Origin"), "*")
+})
+
 test("/releases/latest answers 404 before the first release, and 502 when GitHub is down", async () => {
   github = () => Response.json([release("v5.0.0-rc.1", { prerelease: true })])
   const none = await get("/releases/latest")
